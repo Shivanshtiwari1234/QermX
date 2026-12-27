@@ -1,11 +1,9 @@
 #include "TerminalWidget.hpp"
 
-#include <QPainter>
 #include <QKeyEvent>
 #include <QResizeEvent>
-#include <QFontDatabase>
+#include <QFont>
 #include <QFontMetrics>
-#include <QColor>
 
 #include <pty.h>
 #include <unistd.h>
@@ -46,6 +44,19 @@ TerminalWidget::TerminalWidget(QWidget *parent)
 
     state = vterm_obtain_state(terminal);
     screen = vterm_obtain_screen(terminal);
+
+    // Register scrollback callbacks.
+    screenCallbacks.sb_pushline =
+    &TerminalWidget::scrollbackPushLine;
+
+    screenCallbacks.sb_popline =
+        &TerminalWidget::scrollbackPopLine;
+
+    vterm_screen_set_callbacks(
+        screen,
+        &screenCallbacks,
+        this
+    );
 
     vterm_screen_reset(screen, 1);
     vterm_screen_enable_altscreen(screen, 1);
@@ -169,7 +180,7 @@ void TerminalWidget::readPty()
                 static_cast<size_t>(bytesRead)
             );
 
-            // Send any terminal-generated responses back
+            // Send terminal-generated responses back
             // to the shell.
             char output[4096];
 
@@ -236,144 +247,6 @@ void TerminalWidget::sendInput(const QByteArray &data)
         else {
             break;
         }
-    }
-}
-
-// ==================================================
-// COLOUR CONVERSION
-// ==================================================
-
-QColor TerminalWidget::cellColor(VTermColor color) const
-{
-    vterm_screen_convert_color_to_rgb(screen, &color);
-
-    return QColor(
-        color.rgb.red,
-        color.rgb.green,
-        color.rgb.blue
-    );
-}
-
-// ==================================================
-// UNICODE CONVERSION
-// ==================================================
-
-QString TerminalWidget::cellText(
-    const VTermScreenCell &cell
-) const
-{
-    int length = 0;
-
-    while (length < VTERM_MAX_CHARS_PER_CELL &&
-        cell.chars[length] != 0) {
-        ++length;
-    }
-
-    return QString::fromUcs4(
-    reinterpret_cast<const char32_t *>(cell.chars),
-    length
-);
-}
-
-// ==================================================
-// TERMINAL RENDERING
-// ==================================================
-
-void TerminalWidget::paintEvent(QPaintEvent *event)
-{
-    Q_UNUSED(event);
-
-    QPainter painter(this);
-    painter.fillRect(rect(), QColor("#1e1e1e"));
-
-    if (!screen || !state)
-        return;
-
-    const QFont terminalFont = font();
-    const QFontMetrics metrics(terminalFont);
-
-    const int cellWidth = std::max(
-        1,
-        metrics.horizontalAdvance(QLatin1Char('M'))
-    );
-
-    const int cellHeight = std::max(1, metrics.height());
-
-    const int offsetX = 8;
-    const int offsetY = 8;
-
-    VTermPos cursor {};
-    vterm_state_get_cursorpos(state, &cursor);
-
-    for (int row = 0; row < rows; ++row) {
-        for (int col = 0; col < columns; ++col) {
-            VTermScreenCell cell {};
-
-            VTermPos position { row, col };
-
-            if (!vterm_screen_get_cell(screen, position, &cell))
-                continue;
-
-            if (cell.width == 0)
-                continue;
-
-            const int characterWidth =
-                std::max(1, static_cast<int>(cell.width));
-
-            const QRect cellRect(
-                offsetX + col * cellWidth,
-                offsetY + row * cellHeight,
-                cellWidth * characterWidth,
-                cellHeight
-            );
-
-            QColor foreground = cellColor(cell.fg);
-            QColor background = cellColor(cell.bg);
-
-            if (cell.attrs.reverse)
-                std::swap(foreground, background);
-
-            const bool isCursor =
-                cursor.row == row && cursor.col == col;
-
-            if (isCursor)
-                std::swap(foreground, background);
-
-            painter.fillRect(cellRect, background);
-
-            QFont drawFont = terminalFont;
-            drawFont.setBold(cell.attrs.bold != 0);
-            drawFont.setItalic(cell.attrs.italic != 0);
-            drawFont.setUnderline(cell.attrs.underline != 0);
-            drawFont.setStrikeOut(cell.attrs.strike != 0);
-
-            painter.setFont(drawFont);
-            painter.setPen(foreground);
-
-            const QString character = cellText(cell);
-
-            if (!character.isEmpty()) {
-                painter.drawText(
-                    cellRect,
-                    Qt::AlignLeft | Qt::AlignVCenter,
-                    character
-                );
-            }
-        }
-    }
-
-    if (cursor.row >= 0 && cursor.row < rows &&
-        cursor.col >= 0 && cursor.col < columns) {
-
-        const QRect cursorRect(
-            offsetX + cursor.col * cellWidth,
-            offsetY + cursor.row * cellHeight,
-            cellWidth,
-            cellHeight
-        );
-
-        painter.setPen(QPen(QColor("#d4d4d4"), 1));
-        painter.drawRect(cursorRect.adjusted(0, 0, -1, -1));
     }
 }
 
@@ -494,8 +367,7 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event)
         }
     }
 
-    // libvterm generates keyboard sequences in its
-    // output buffer. Forward them to the PTY.
+    // Forward libvterm-generated keyboard sequences to the PTY.
     char output[4096];
 
     while (true) {

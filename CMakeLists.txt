@@ -18,6 +18,7 @@ qt_add_executable(qermx
     src/main.cpp
     src/TerminalWidget.hpp
     src/TerminalWidget.cpp
+    src/TerminalWidgetRendering.cpp
 )
 
 target_link_libraries(qermx

@@ -1,47 +1,76 @@
 # QermX
 
-QermX (pronounced **qua-rm-ex**) is an open-source Linux terminal emulator built with C++20 and Qt 6.
-
-The project aims to provide a lightweight, modern terminal emulator with native Linux integration.
+QermX (pronounced "qua-rm-ex") is an open-source Linux terminal emulator built with C++20, Qt 6, and libvterm.
 
 ## Features
 
-### Implemented
-- Qt 6-based graphical interface.
+- Qt 6 graphical interface.
 - Custom terminal widget.
-- Linux PTY integration using `forkpty()`.
+- Linux pseudo-terminal support using `forkpty()`.
 - Launches the user's default shell through `$SHELL`.
-- Interactive shell command execution.
+- Interactive shell input and output.
 - Asynchronous terminal output using `QSocketNotifier`.
-- Terminal emulation powered by **libvterm**.
+- Terminal escape-sequence parsing through libvterm.
 - UTF-8 character support.
-- ANSI terminal colours.
-- Terminal cursor positioning and screen updates.
-- Keyboard input through libvterm.
-- Support for common special keys, including arrows, Home, End, Page Up, and Page Down.
-- Terminal resizing with PTY window-size updates.
-- Monospaced font rendering with corrected character spacing.
-- CMake and Ninja build system.
-- Simple `./run` build-and-launch script.
+- ANSI colours and text formatting.
+- Cursor positioning and screen updates.
+- Keyboard input and common special keys.
+- Terminal resizing.
+- Monospaced font with consistent character spacing.
+- Scrollback buffer implementation.
+- Mouse-wheel scrolling through terminal history.
+
+## Project Structure
+
+```text
+QermX/
+├── CMakeLists.txt
+├── README.md
+├── .gitignore
+├── run
+└── src/
+    ├── main.cpp
+    ├── TerminalWidget.hpp
+    ├── TerminalWidget.cpp
+    └── TerminalWidgetRendering.cpp
+```
+
+### Source Files
+
+| File | Responsibility |
+|---|---|
+| `main.cpp` | Application entry point and main window. |
+| `TerminalWidget.hpp` | Terminal widget declaration and members. |
+| `TerminalWidget.cpp` | Shell management, PTY communication, keyboard input and resizing. |
+| `TerminalWidgetRendering.cpp` | Terminal rendering, colours, scrollback callbacks and mouse-wheel scrolling. |
 
 ## Technologies
 
 - **Language:** C++20
-- **GUI:** Qt 6 Widgets
-- **Terminal emulation:** libvterm
-- **PTY:** Linux `forkpty()`
-- **Build system:** CMake
-- **Build tool:** Ninja
+- **GUI Framework:** Qt 6 Widgets
+- **Terminal Emulation:** libvterm
+- **Build System:** CMake
+- **Build Generator:** Ninja
+- **Platform:** Linux
 
-## Dependencies
+## Requirements
 
-On Arch Linux:
+- Linux
+- C++20 compiler
+- CMake
+- Ninja
+- Qt 6 Widgets
+- libvterm
+- pkgconf
+- util library
+
+### Arch Linux Dependencies
 
 ```bash
 sudo pacman -S base-devel cmake ninja qt6-base libvterm pkgconf
 ```
 
-## Build and Run
+## Building and Running
 
 Clone the repository:
 
@@ -56,34 +85,24 @@ Run QermX:
 ./run
 ```
 
-The `run` script configures the CMake project, builds the executable, and launches QermX.
+The `run` script:
 
-## Project Structure
-
-```text
-QermX/
-├── CMakeLists.txt
-├── README.md
-├── .gitignore
-├── run
-└── src/
-    ├── main.cpp
-    ├── TerminalWidget.hpp
-    └── TerminalWidget.cpp
-```
+1. Configures the project using CMake.
+2. Builds the executable using Ninja.
+3. Launches QermX.
 
 ## Planned Features
 
-- Terminal scrollback and scrolling.
+- Reliable scrollback and terminal history.
 - Text selection and copying.
-- Paste support.
-- Cursor blinking and additional cursor styles.
+- Clipboard paste.
+- Cursor blinking and cursor styles.
 - Mouse reporting.
-- Tabs and multiple terminal sessions.
-- Customizable fonts and themes.
+- Terminal tabs.
 - Keyboard shortcuts.
-- Further performance and rendering improvements.
+- Customizable fonts and themes.
+- Performance improvements.
 
 ## License
 
-License: To be decided.
+License to be decided.
