@@ -5,6 +5,9 @@ QermX (pronounced "qua-rm-ex") is an open-source Linux terminal emulator built w
 ## Features
 
 - Qt 6 graphical interface.
+- Custom frameless window with a modern title bar.
+- Custom minimize, maximize, restore and close controls.
+- Window dragging and double-click maximize.
 - Custom terminal widget.
 - Linux pseudo-terminal support using `forkpty()`.
 - Launches the user's default shell through `$SHELL`.
@@ -26,10 +29,13 @@ QermX (pronounced "qua-rm-ex") is an open-source Linux terminal emulator built w
 QermX/
 ├── CMakeLists.txt
 ├── README.md
+├── LICENSE
 ├── .gitignore
 ├── run
 └── src/
     ├── main.cpp
+    ├── TitleBar.hpp
+    ├── TitleBar.cpp
     ├── TerminalWidget.hpp
     ├── TerminalWidget.cpp
     └── TerminalWidgetRendering.cpp
@@ -39,7 +45,9 @@ QermX/
 
 | File | Responsibility |
 |---|---|
-| `main.cpp` | Application entry point and main window. |
+| `main.cpp` | Application entry point and main window setup. |
+| `TitleBar.hpp` | Custom title bar declaration. |
+| `TitleBar.cpp` | Title bar layout, styling and window controls. |
 | `TerminalWidget.hpp` | Terminal widget declaration and members. |
 | `TerminalWidget.cpp` | Shell management, PTY communication, keyboard input and resizing. |
 | `TerminalWidgetRendering.cpp` | Terminal rendering, colours, scrollback callbacks and mouse-wheel scrolling. |
@@ -101,6 +109,7 @@ The `run` script:
 - Terminal tabs.
 - Keyboard shortcuts.
 - Customizable fonts and themes.
+- Native window resizing for the frameless window.
 - Performance improvements.
 
 ## License

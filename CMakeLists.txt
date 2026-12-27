@@ -16,6 +16,10 @@ pkg_check_modules(VTERM REQUIRED IMPORTED_TARGET vterm)
 
 qt_add_executable(qermx
     src/main.cpp
+
+    src/TitleBar.hpp
+    src/TitleBar.cpp
+
     src/TerminalWidget.hpp
     src/TerminalWidget.cpp
     src/TerminalWidgetRendering.cpp
