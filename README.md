@@ -11,8 +11,8 @@ It aims to provide a fast, simple, customizable and reliable terminal experience
 - CMake
 - Ninja
 - clangd
-- Linux PTY (planned)
-- libvterm (planned)
+- libvterm
+- Linux PTY (`forkpty`)
 
 ## Current Features
 
@@ -20,22 +20,26 @@ It aims to provide a fast, simple, customizable and reliable terminal experience
 - Custom terminal widget.
 - Dark terminal background.
 - Monospace text rendering.
-- Blinking text cursor.
-- Cursor alignment with terminal text.
+- Blinking cursor.
 - Basic keyboard input.
-- Basic prompt display.
-- CMake and Ninja build system.
+- Linux PTY integration.
+- Shell process launching using `$SHELL`.
+- Asynchronous PTY output using `QSocketNotifier`.
+- Keyboard input forwarding to the shell.
+- Basic arrow-key, Enter, Tab and Ctrl-key handling.
+- Automated build-and-run script (`./run`).
 
 ## Planned Features
 
-- Linux PTY integration.
-- Shell execution.
+- Complete VT terminal emulation using libvterm.
 - ANSI escape sequence support.
-- Terminal text rendering and scrolling.
-- Multiple tabs.
-- Copy and paste.
+- Terminal colours and styling.
+- Cursor movement and screen clearing.
+- Terminal resizing.
 - Scrollback buffer.
-- Customizable fonts and color schemes.
+- Copy and paste.
+- Multiple tabs.
+- Customizable fonts and colour schemes.
 - Keyboard shortcuts.
 - LXQt desktop integration.
 
@@ -49,6 +53,8 @@ sudo pacman -S --needed \
     cmake \
     ninja \
     qt6-base \
+    libvterm \
+    pkgconf \
     clang
 ```
 
@@ -61,21 +67,17 @@ git clone https://github.com/Shivanshtiwari1234/QermX.git
 cd QermX
 ```
 
-Configure:
+Build and launch:
+
+```bash
+./run
+```
+
+Alternatively, build manually:
 
 ```bash
 cmake -S . -B build -G Ninja
-```
-
-Build:
-
-```bash
 cmake --build build
-```
-
-Run:
-
-```bash
 ./build/qermx
 ```
 
@@ -86,6 +88,7 @@ QermX/
 ├── CMakeLists.txt
 ├── README.md
 ├── .gitignore
+├── run
 └── src/
     ├── main.cpp
     ├── TerminalWidget.hpp
