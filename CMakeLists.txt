@@ -7,11 +7,14 @@ project(QermX
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 qt_add_executable(qermx
     src/main.cpp
+    src/TerminalWidget.hpp
+    src/TerminalWidget.cpp
 )
 
 target_link_libraries(qermx

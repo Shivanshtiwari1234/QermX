@@ -1,37 +1,45 @@
 # QermX
 
-**QermX** (pronounced *qua-rm-ex*) is a lightweight Linux terminal emulator built with **C++ and Qt 6**.
+**QermX** (pronounced *qua-rm-ex*) is a lightweight Linux terminal emulator built with **C++20 and Qt 6**.
 
-The goal is to create a fast, simple, customizable and reliable terminal emulator primarily designed for everyday use on Linux desktops, especially LXQt.
+It aims to provide a fast, simple, customizable and reliable terminal experience, primarily for Linux desktops, especially LXQt.
 
 ## Technologies
 
-- **Language:** C++20
-- **GUI:** Qt 6 Widgets
-- **Build system:** CMake
-- **Build tool:** Ninja
-- **Terminal emulation:** libvterm (planned)
+- C++20
+- Qt 6 Widgets
+- CMake
+- Ninja
+- clangd
+- Linux PTY (planned)
+- libvterm (planned)
 
-## Features
+## Current Features
 
-Currently:
 - Basic Qt application window.
-- Central widget placeholder.
+- Custom terminal widget.
+- Dark terminal background.
+- Monospace text rendering.
+- Blinking text cursor.
+- Cursor alignment with terminal text.
+- Basic keyboard input.
+- Basic prompt display.
+- CMake and Ninja build system.
 
-Planned:
-- Shell execution through Linux PTY.
+## Planned Features
+
+- Linux PTY integration.
+- Shell execution.
 - ANSI escape sequence support.
-- Terminal text rendering.
-- Multiple terminal tabs.
+- Terminal text rendering and scrolling.
+- Multiple tabs.
 - Copy and paste.
-- Scrollback.
+- Scrollback buffer.
 - Customizable fonts and color schemes.
 - Keyboard shortcuts.
 - LXQt desktop integration.
 
-## Building
-
-### Dependencies
+## Dependencies
 
 On Arch Linux:
 
@@ -41,10 +49,10 @@ sudo pacman -S --needed \
     cmake \
     ninja \
     qt6-base \
-    libvterm
+    clang
 ```
 
-### Compile
+## Building
 
 Clone the repository:
 
@@ -53,15 +61,21 @@ git clone https://github.com/Shivanshtiwari1234/QermX.git
 cd QermX
 ```
 
-Configure and build:
+Configure:
 
 ```bash
-cmake -B build -G Ninja
+cmake -S . -B build -G Ninja
+```
+
+Build:
+
+```bash
 cmake --build build
 ```
 
-### Run
+Run:
 
+```bash
 ./build/qermx
 ```
 
@@ -73,7 +87,9 @@ QermX/
 ├── README.md
 ├── .gitignore
 └── src/
-    └── main.cpp
+    ├── main.cpp
+    ├── TerminalWidget.hpp
+    └── TerminalWidget.cpp
 ```
 
 ## License

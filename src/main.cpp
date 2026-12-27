@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QMainWindow>
-#include <QWidget>
+
+#include "TerminalWidget.hpp"
 
 int main(int argc, char *argv[])
 {
@@ -8,16 +9,16 @@ int main(int argc, char *argv[])
 
     QMainWindow window;
 
-    // Window configuration
     window.setWindowTitle("QermX");
     window.resize(900, 550);
     window.setMinimumSize(500, 300);
 
-    // Central terminal widget (placeholder for now)
-    QWidget *terminal = new QWidget(&window);
+    auto *terminal = new TerminalWidget(&window);
     window.setCentralWidget(terminal);
 
     window.show();
+
+    terminal->setFocus();
 
     return app.exec();
 }
