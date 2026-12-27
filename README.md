@@ -105,4 +105,7 @@ The `run` script:
 
 ## License
 
-License to be decided.
+QermX is licensed under the GNU General Public License
+version 3 or (at your option) any later version.
+
+See [LICENSE](LICENSE) for details.
