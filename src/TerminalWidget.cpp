@@ -1,9 +1,11 @@
+
 #include "TerminalWidget.hpp"
 
 #include <QKeyEvent>
 #include <QResizeEvent>
 #include <QFont>
 #include <QFontMetrics>
+#include <QSocketNotifier>
 
 #include <pty.h>
 #include <unistd.h>
@@ -37,17 +39,31 @@ TerminalWidget::TerminalWidget(QWidget *parent)
     // Initialize libvterm.
     terminal = vterm_new(rows, columns);
 
-    if (!terminal)
+    if (!terminal) {
+        qWarning("QermX: Failed to initialize libvterm.");
         return;
+    }
 
     vterm_set_utf8(terminal, 1);
 
     state = vterm_obtain_state(terminal);
     screen = vterm_obtain_screen(terminal);
 
+    if (!state || !screen) {
+        qWarning("QermX: Failed to initialize libvterm state.");
+
+        vterm_free(terminal);
+        terminal = nullptr;
+        state = nullptr;
+        screen = nullptr;
+        return;
+    }
+
     // Register scrollback callbacks.
+    // Keep screenCallbacks as a class member because
+    // libvterm retains the pointer.
     screenCallbacks.sb_pushline =
-    &TerminalWidget::scrollbackPushLine;
+        &TerminalWidget::scrollbackPushLine;
 
     screenCallbacks.sb_popline =
         &TerminalWidget::scrollbackPopLine;
@@ -76,10 +92,13 @@ TerminalWidget::~TerminalWidget()
         ptyNotifier = nullptr;
     }
 
-    if (masterFd >= 0) {
-        ::close(masterFd);
-        masterFd = -1;
+    if (ptyWriteNotifier) {
+        ptyWriteNotifier->setEnabled(false);
+        delete ptyWriteNotifier;
+        ptyWriteNotifier = nullptr;
     }
+
+    pendingInput.clear();
 
     if (childPid > 0) {
         kill(childPid, SIGHUP);
@@ -91,9 +110,16 @@ TerminalWidget::~TerminalWidget()
         childPid = -1;
     }
 
+    if (masterFd >= 0) {
+        ::close(masterFd);
+        masterFd = -1;
+    }
+
     if (terminal) {
         vterm_free(terminal);
         terminal = nullptr;
+        screen = nullptr;
+        state = nullptr;
     }
 }
 
@@ -105,8 +131,11 @@ void TerminalWidget::startShell()
 {
     struct winsize windowSize {};
 
-    windowSize.ws_row = static_cast<unsigned short>(rows);
-    windowSize.ws_col = static_cast<unsigned short>(columns);
+    windowSize.ws_row =
+        static_cast<unsigned short>(rows);
+
+    windowSize.ws_col =
+        static_cast<unsigned short>(columns);
 
     childPid = forkpty(
         &masterFd,
@@ -117,6 +146,7 @@ void TerminalWidget::startShell()
 
     if (childPid < 0) {
         perror("QermX: forkpty");
+        masterFd = -1;
         return;
     }
 
@@ -128,17 +158,33 @@ void TerminalWidget::startShell()
 
         setenv("TERM", "xterm-256color", 1);
 
-        execl(shell, shell, "-l", static_cast<char *>(nullptr));
+        execl(
+            shell,
+            shell,
+            "-l",
+            static_cast<char *>(nullptr)
+        );
 
         perror("QermX: exec");
         _exit(127);
     }
 
-    int flags = fcntl(masterFd, F_GETFL, 0);
+    // Set the PTY to non-blocking mode.
+    const int flags = fcntl(masterFd, F_GETFL, 0);
 
-    if (flags >= 0)
-        fcntl(masterFd, F_SETFL, flags | O_NONBLOCK);
+    if (flags < 0 ||
+        fcntl(masterFd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        perror("QermX: fcntl");
 
+        kill(childPid, SIGHUP);
+        ::close(masterFd);
+
+        masterFd = -1;
+        childPid = -1;
+        return;
+    }
+
+    // Monitor incoming terminal output.
     ptyNotifier = new QSocketNotifier(
         masterFd,
         QSocketNotifier::Read,
@@ -153,6 +199,25 @@ void TerminalWidget::startShell()
             readPty();
         }
     );
+
+    // Monitor outgoing terminal input.
+    // This notifier is enabled only when data is waiting.
+    ptyWriteNotifier = new QSocketNotifier(
+        masterFd,
+        QSocketNotifier::Write,
+        this
+    );
+
+    ptyWriteNotifier->setEnabled(false);
+
+    connect(
+        ptyWriteNotifier,
+        &QSocketNotifier::activated,
+        this,
+        [this](QSocketDescriptor, QSocketNotifier::Type) {
+            flushPendingInput();
+        }
+    );
 }
 
 // ==================================================
@@ -161,13 +226,13 @@ void TerminalWidget::startShell()
 
 void TerminalWidget::readPty()
 {
-    if (masterFd < 0 || !terminal)
+    if (masterFd < 0 || !terminal || !screen)
         return;
 
     char buffer[4096];
 
     while (true) {
-        ssize_t bytesRead = ::read(
+        const ssize_t bytesRead = ::read(
             masterFd,
             buffer,
             sizeof(buffer)
@@ -180,12 +245,11 @@ void TerminalWidget::readPty()
                 static_cast<size_t>(bytesRead)
             );
 
-            // Send terminal-generated responses back
-            // to the shell.
+            // Forward terminal-generated responses.
             char output[4096];
 
             while (true) {
-                size_t outputSize = vterm_output_read(
+                const size_t outputSize = vterm_output_read(
                     terminal,
                     output,
                     sizeof(output)
@@ -203,18 +267,32 @@ void TerminalWidget::readPty()
             vterm_screen_flush_damage(screen);
 
             update();
-        }
-        else if (bytesRead < 0 &&
-                 (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            break;
-        }
-        else if (bytesRead < 0 && errno == EINTR) {
             continue;
         }
-        else {
-            ptyNotifier->setEnabled(false);
+
+        if (bytesRead < 0 && errno == EINTR)
+            continue;
+
+        if (bytesRead < 0 &&
+            (errno == EAGAIN || errno == EWOULDBLOCK)) {
             break;
         }
+
+        // A PTY commonly reports EIO after its child exits.
+        if (bytesRead == 0 ||
+            (bytesRead < 0 && errno == EIO)) {
+            if (ptyNotifier)
+                ptyNotifier->setEnabled(false);
+
+            break;
+        }
+
+        perror("QermX: PTY read");
+
+        if (ptyNotifier)
+            ptyNotifier->setEnabled(false);
+
+        break;
     }
 }
 
@@ -227,27 +305,60 @@ void TerminalWidget::sendInput(const QByteArray &data)
     if (masterFd < 0 || data.isEmpty())
         return;
 
-    const char *buffer = data.constData();
-    qsizetype remaining = data.size();
+    pendingInput.append(data);
 
-    while (remaining > 0) {
-        ssize_t written = ::write(
+    flushPendingInput();
+}
+
+// ==================================================
+// FLUSH PENDING INPUT
+// ==================================================
+
+void TerminalWidget::flushPendingInput()
+{
+    if (masterFd < 0 || pendingInput.isEmpty()) {
+        if (ptyWriteNotifier)
+            ptyWriteNotifier->setEnabled(false);
+
+        return;
+    }
+
+    while (!pendingInput.isEmpty()) {
+        const ssize_t written = ::write(
             masterFd,
-            buffer,
-            static_cast<size_t>(remaining)
+            pendingInput.constData(),
+            static_cast<size_t>(pendingInput.size())
         );
 
         if (written > 0) {
-            buffer += written;
-            remaining -= written;
-        }
-        else if (written < 0 && errno == EINTR) {
+            pendingInput.remove(0, written);
             continue;
         }
-        else {
-            break;
+
+        if (written < 0 && errno == EINTR)
+            continue;
+
+        if (written < 0 &&
+            (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            // Wait until the PTY becomes writable.
+            if (ptyWriteNotifier)
+                ptyWriteNotifier->setEnabled(true);
+
+            return;
         }
+
+        perror("QermX: PTY write");
+
+        pendingInput.clear();
+
+        if (ptyWriteNotifier)
+            ptyWriteNotifier->setEnabled(false);
+
+        return;
     }
+
+    if (ptyWriteNotifier)
+        ptyWriteNotifier->setEnabled(false);
 }
 
 // ==================================================
@@ -256,8 +367,10 @@ void TerminalWidget::sendInput(const QByteArray &data)
 
 void TerminalWidget::keyPressEvent(QKeyEvent *event)
 {
-    if (!terminal || !state)
+    if (!terminal || !state) {
+        event->ignore();
         return;
+    }
 
     VTermModifier modifiers = VTERM_MOD_NONE;
 
@@ -353,8 +466,10 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event)
         );
     }
     else {
-        if (event->text().isEmpty())
+        if (event->text().isEmpty()) {
+            event->ignore();
             return;
+        }
 
         const auto codepoints = event->text().toUcs4();
 
@@ -367,11 +482,11 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event)
         }
     }
 
-    // Forward libvterm-generated keyboard sequences to the PTY.
+    // Forward libvterm-generated sequences to the PTY.
     char output[4096];
 
     while (true) {
-        size_t outputSize = vterm_output_read(
+        const size_t outputSize = vterm_output_read(
             terminal,
             output,
             sizeof(output)
@@ -410,14 +525,15 @@ void TerminalWidget::resizeTerminal()
         metrics.height()
     );
 
+    // Keep 16px padding on every side.
     const int newColumns = std::max(
         1,
-        (width() - 16) / cellWidth
+        (width() - 32) / cellWidth
     );
 
     const int newRows = std::max(
         1,
-        (height() - 16) / cellHeight
+        (height() - 32) / cellHeight
     );
 
     if (newColumns == columns && newRows == rows)
@@ -426,7 +542,11 @@ void TerminalWidget::resizeTerminal()
     columns = newColumns;
     rows = newRows;
 
-    vterm_set_size(terminal, rows, columns);
+    vterm_set_size(
+        terminal,
+        rows,
+        columns
+    );
 
     if (masterFd >= 0) {
         struct winsize windowSize {};
@@ -437,7 +557,8 @@ void TerminalWidget::resizeTerminal()
         windowSize.ws_col =
             static_cast<unsigned short>(columns);
 
-        ioctl(masterFd, TIOCSWINSZ, &windowSize);
+        if (ioctl(masterFd, TIOCSWINSZ, &windowSize) < 0)
+            perror("QermX: TIOCSWINSZ");
     }
 
     update();

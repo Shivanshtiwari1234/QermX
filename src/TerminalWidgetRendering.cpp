@@ -10,6 +10,17 @@
 #include <cstdlib>
 
 // ==================================================
+// NORD COLOURS
+// ==================================================
+
+namespace Nord
+{
+    const QColor Background("#2E3440");
+    const QColor Foreground("#D8DEE9");
+    const QColor Cursor("#88C0D0");
+}
+
+// ==================================================
 // SCROLLBACK CALLBACKS
 // ==================================================
 
@@ -32,12 +43,9 @@ int TerminalWidget::scrollbackPushLine(
 
     widget->scrollback.append(std::move(line));
 
-    // Keep the current historical position stable
-    // when new output arrives.
     if (widget->scrollOffset > 0)
         ++widget->scrollOffset;
 
-    // Enforce the history limit.
     if (widget->scrollback.size() > widget->maxScrollbackLines) {
         widget->scrollback.removeFirst();
 
@@ -96,6 +104,14 @@ int TerminalWidget::scrollbackPopLine(
 
 QColor TerminalWidget::cellColor(VTermColor color) const
 {
+    // Use Nord colours for the terminal's default colours.
+    if (VTERM_COLOR_IS_DEFAULT_FG(&color))
+        return Nord::Foreground;
+
+    if (VTERM_COLOR_IS_DEFAULT_BG(&color))
+        return Nord::Background;
+
+    // Preserve explicitly requested ANSI colours.
     vterm_screen_convert_color_to_rgb(screen, &color);
 
     return QColor(
@@ -136,7 +152,8 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
 
     QPainter painter(this);
 
-    painter.fillRect(rect(), QColor("#1e1e1e"));
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.fillRect(rect(), Nord::Background);
 
     if (!screen || !state)
         return;
@@ -154,8 +171,9 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
         metrics.height()
     );
 
-    const int offsetX = 8;
-    const int offsetY = 8;
+    // Breathing room around the terminal contents.
+    constexpr int PADDING_X = 16;
+    constexpr int PADDING_Y = 16;
 
     VTermPos cursor {};
 
@@ -164,7 +182,6 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
     const int historySize = static_cast<int>(scrollback.size());
 
     // Offset 0 displays the live screen.
-    // Larger offsets display previous history.
     const int firstVirtualRow = historySize - scrollOffset;
 
     for (int row = 0; row < rows; ++row) {
@@ -207,8 +224,7 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
                 }
             }
 
-            // The second half of a wide character
-            // is already covered by its first cell.
+            // Skip the second half of wide characters.
             if (cell.width == 0)
                 continue;
 
@@ -218,8 +234,8 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
             );
 
             const QRect cellRect(
-                offsetX + col * cellWidth,
-                offsetY + row * cellHeight,
+                PADDING_X + col * cellWidth,
+                PADDING_Y + row * cellHeight,
                 cellWidth * characterWidth,
                 cellHeight
             );
@@ -263,19 +279,19 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
         }
     }
 
-    // Draw cursor only on the live screen.
+    // Draw the cursor only on the live screen.
     if (scrollOffset == 0 &&
         cursor.row >= 0 && cursor.row < rows &&
         cursor.col >= 0 && cursor.col < columns) {
 
         const QRect cursorRect(
-            offsetX + cursor.col * cellWidth,
-            offsetY + cursor.row * cellHeight,
+            PADDING_X + cursor.col * cellWidth,
+            PADDING_Y + cursor.row * cellHeight,
             cellWidth,
             cellHeight
         );
 
-        painter.setPen(QPen(QColor("#d4d4d4"), 1));
+        painter.setPen(QPen(Nord::Cursor, 1.5));
         painter.drawRect(cursorRect.adjusted(0, 0, -1, -1));
     }
 }
@@ -298,7 +314,6 @@ void TerminalWidget::wheelEvent(QWheelEvent *event)
         return;
     }
 
-    // Three lines per wheel notch.
     const int notches = std::max(
         1,
         std::abs(delta) / 120
@@ -306,12 +321,10 @@ void TerminalWidget::wheelEvent(QWheelEvent *event)
 
     const int lines = notches * 3;
 
-    if (delta > 0) {
+    if (delta > 0)
         scrollOffset += lines;
-    }
-    else {
+    else
         scrollOffset -= lines;
-    }
 
     scrollOffset = std::clamp(
         scrollOffset,

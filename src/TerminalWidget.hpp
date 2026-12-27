@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include <QWidget>
@@ -35,6 +36,7 @@ private:
     void startShell();
     void readPty();
     void sendInput(const QByteArray &data);
+    void flushPendingInput();
 
     // Terminal management
     void resizeTerminal();
@@ -66,9 +68,13 @@ private:
 
     // PTY
     QSocketNotifier *ptyNotifier = nullptr;
+    QSocketNotifier *ptyWriteNotifier = nullptr;
 
     int masterFd = -1;
     pid_t childPid = -1;
+
+    // Pending PTY input
+    QByteArray pendingInput;
 
     // Scrollback
     QVector<QVector<VTermScreenCell>> scrollback;

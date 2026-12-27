@@ -1,120 +1,88 @@
-# QermX
 
-QermX (pronounced "qua-rm-ex") is an open-source Linux terminal emulator built with C++20, Qt 6, and libvterm.
+#pragma once
 
-## Features
+#include <QWidget>
+#include <QSocketNotifier>
+#include <QByteArray>
+#include <QColor>
+#include <QString>
+#include <QVector>
 
-- Qt 6 graphical interface.
-- Custom frameless window with a modern title bar.
-- Custom minimize, maximize, restore and close controls.
-- Window dragging and double-click maximize.
-- Custom terminal widget.
-- Linux pseudo-terminal support using `forkpty()`.
-- Launches the user's default shell through `$SHELL`.
-- Interactive shell input and output.
-- Asynchronous terminal output using `QSocketNotifier`.
-- Terminal escape-sequence parsing through libvterm.
-- UTF-8 character support.
-- ANSI colours and text formatting.
-- Cursor positioning and screen updates.
-- Keyboard input and common special keys.
-- Terminal resizing.
-- Monospaced font with consistent character spacing.
-- Scrollback buffer implementation.
-- Mouse-wheel scrolling through terminal history.
+#include <vterm.h>
 
-## Project Structure
+#include <sys/types.h>
 
-```text
-QermX/
-├── CMakeLists.txt
-├── README.md
-├── LICENSE
-├── .gitignore
-├── run
-└── src/
-    ├── main.cpp
-    ├── TitleBar.hpp
-    ├── TitleBar.cpp
-    ├── TerminalWidget.hpp
-    ├── TerminalWidget.cpp
-    └── TerminalWidgetRendering.cpp
-```
+class QKeyEvent;
+class QResizeEvent;
+class QWheelEvent;
+class QPaintEvent;
 
-### Source Files
+class TerminalWidget : public QWidget
+{
+    Q_OBJECT
 
-| File | Responsibility |
-|---|---|
-| `main.cpp` | Application entry point and main window setup. |
-| `TitleBar.hpp` | Custom title bar declaration. |
-| `TitleBar.cpp` | Title bar layout, styling and window controls. |
-| `TerminalWidget.hpp` | Terminal widget declaration and members. |
-| `TerminalWidget.cpp` | Shell management, PTY communication, keyboard input and resizing. |
-| `TerminalWidgetRendering.cpp` | Terminal rendering, colours, scrollback callbacks and mouse-wheel scrolling. |
+public:
+    explicit TerminalWidget(QWidget *parent = nullptr);
+    ~TerminalWidget() override;
 
-## Technologies
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
 
-- **Language:** C++20
-- **GUI Framework:** Qt 6 Widgets
-- **Terminal Emulation:** libvterm
-- **Build System:** CMake
-- **Build Generator:** Ninja
-- **Platform:** Linux
+private:
+    // Shell and PTY
+    void startShell();
+    void readPty();
+    void sendInput(const QByteArray &data);
+    void flushPendingInput();
 
-## Requirements
+    // Terminal management
+    void resizeTerminal();
 
-- Linux
-- C++20 compiler
-- CMake
-- Ninja
-- Qt 6 Widgets
-- libvterm
-- pkgconf
-- util library
+    // Rendering helpers
+    QString cellText(const VTermScreenCell &cell) const;
+    QColor cellColor(VTermColor color) const;
 
-### Arch Linux Dependencies
+    // Scrollback callbacks
+    static int scrollbackPushLine(
+        int columns,
+        const VTermScreenCell *cells,
+        void *user
+    );
 
-```bash
-sudo pacman -S base-devel cmake ninja qt6-base libvterm pkgconf
-```
+    static int scrollbackPopLine(
+        int columns,
+        VTermScreenCell *cells,
+        void *user
+    );
 
-## Building and Running
+    // libvterm
+    VTerm *terminal = nullptr;
+    VTermScreen *screen = nullptr;
+    VTermState *state = nullptr;
 
-Clone the repository:
+    // Must remain alive while libvterm uses the callbacks.
+    VTermScreenCallbacks screenCallbacks{};
 
-```bash
-git clone https://github.com/Shivanshtiwari1234/QermX.git
-cd QermX
-```
+    // PTY
+    QSocketNotifier *ptyNotifier = nullptr;
+    QSocketNotifier *ptyWriteNotifier = nullptr;
 
-Run QermX:
+    int masterFd = -1;
+    pid_t childPid = -1;
 
-```bash
-./run
-```
+    // Pending PTY input
+    QByteArray pendingInput;
 
-The `run` script:
+    // Scrollback
+    QVector<QVector<VTermScreenCell>> scrollback;
 
-1. Configures the project using CMake.
-2. Builds the executable using Ninja.
-3. Launches QermX.
+    int scrollOffset = 0;
+    int maxScrollbackLines = 10000;
 
-## Planned Features
-
-- Reliable scrollback and terminal history.
-- Text selection and copying.
-- Clipboard paste.
-- Cursor blinking and cursor styles.
-- Mouse reporting.
-- Terminal tabs.
-- Keyboard shortcuts.
-- Customizable fonts and themes.
-- Native window resizing for the frameless window.
-- Performance improvements.
-
-## License
-
-QermX is licensed under the GNU General Public License
-version 3 or (at your option) any later version.
-
-See [LICENSE](LICENSE) for details.
+    // Terminal dimensions
+    int rows = 24;
+    int columns = 80;
+};
