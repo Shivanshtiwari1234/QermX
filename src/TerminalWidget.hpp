@@ -1,14 +1,15 @@
 #pragma once
 
 #include <QWidget>
-#include <QTimer>
-#include <QString>
 #include <QSocketNotifier>
 #include <QByteArray>
+
+#include <vterm.h>
 
 #include <sys/types.h>
 
 class QKeyEvent;
+class QResizeEvent;
 
 class TerminalWidget : public QWidget
 {
@@ -21,19 +22,26 @@ public:
 protected:
     void paintEvent(QPaintEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     void startShell();
     void readPty();
     void sendInput(const QByteArray &data);
+    void resizeTerminal();
 
-    QString text;
+    QString cellText(const VTermScreenCell &cell) const;
+    QColor cellColor(VTermColor color) const;
 
-    QTimer cursorTimer;
-    bool cursorVisible = true;
+    VTerm *terminal = nullptr;
+    VTermScreen *screen = nullptr;
+    VTermState *state = nullptr;
+
+    QSocketNotifier *ptyNotifier = nullptr;
 
     int masterFd = -1;
     pid_t childPid = -1;
 
-    QSocketNotifier *ptyNotifier = nullptr;
+    int rows = 24;
+    int columns = 80;
 };

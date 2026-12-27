@@ -2,9 +2,10 @@
 
 #include <QPainter>
 #include <QKeyEvent>
+#include <QResizeEvent>
 #include <QFontDatabase>
-#include <QByteArray>
-#include <QStringList>
+#include <QFontMetrics>
+#include <QColor>
 
 #include <pty.h>
 #include <unistd.h>
@@ -13,59 +14,98 @@
 #include <sys/ioctl.h>
 #include <signal.h>
 
-#include <cerrno>
 #include <cstdlib>
 #include <cstdio>
+#include <cerrno>
+#include <algorithm>
+
+// ==================================================
+// TERMINAL WIDGET
+// ==================================================
 
 TerminalWidget::TerminalWidget(QWidget *parent)
     : QWidget(parent)
 {
     setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_OpaquePaintEvent);
 
-    QFont terminalFont =
-        QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    QFont terminalFont("DejaVu Sans Mono", 11);
+    terminalFont.setStyleHint(QFont::Monospace);
+    terminalFont.setFixedPitch(true);
+    terminalFont.setLetterSpacing(QFont::PercentageSpacing, 100);
 
-    terminalFont.setPointSize(11);
     setFont(terminalFont);
 
-    cursorTimer.setInterval(500);
+    // Initialize libvterm.
+    terminal = vterm_new(rows, columns);
 
-    connect(&cursorTimer, &QTimer::timeout, this, [this]() {
-        cursorVisible = !cursorVisible;
-        update();
-    });
+    if (!terminal)
+        return;
 
-    cursorTimer.start();
+    vterm_set_utf8(terminal, 1);
+
+    state = vterm_obtain_state(terminal);
+    screen = vterm_obtain_screen(terminal);
+
+    vterm_screen_reset(screen, 1);
+    vterm_screen_enable_altscreen(screen, 1);
 
     startShell();
 }
+
+// ==================================================
+// DESTRUCTOR
+// ==================================================
 
 TerminalWidget::~TerminalWidget()
 {
     if (ptyNotifier) {
         ptyNotifier->setEnabled(false);
         delete ptyNotifier;
+        ptyNotifier = nullptr;
     }
 
     if (masterFd >= 0) {
         ::close(masterFd);
+        masterFd = -1;
     }
 
     if (childPid > 0) {
         kill(childPid, SIGHUP);
-        waitpid(childPid, nullptr, 0);
+
+        while (waitpid(childPid, nullptr, 0) < 0 &&
+               errno == EINTR) {
+        }
+
+        childPid = -1;
+    }
+
+    if (terminal) {
+        vterm_free(terminal);
+        terminal = nullptr;
     }
 }
 
+// ==================================================
+// SHELL / PTY
+// ==================================================
+
 void TerminalWidget::startShell()
 {
-    masterFd = -1;
+    struct winsize windowSize {};
 
-    childPid = forkpty(&masterFd, nullptr, nullptr, nullptr);
+    windowSize.ws_row = static_cast<unsigned short>(rows);
+    windowSize.ws_col = static_cast<unsigned short>(columns);
+
+    childPid = forkpty(
+        &masterFd,
+        nullptr,
+        nullptr,
+        &windowSize
+    );
 
     if (childPid < 0) {
-        text = "QermX: Failed to create PTY.\n";
-        update();
+        perror("QermX: forkpty");
         return;
     }
 
@@ -75,11 +115,11 @@ void TerminalWidget::startShell()
         if (!shell || !*shell)
             shell = "/bin/sh";
 
-        setenv("TERM", "dumb", 1);
+        setenv("TERM", "xterm-256color", 1);
 
         execl(shell, shell, "-l", static_cast<char *>(nullptr));
 
-        perror("QermX: Failed to start shell");
+        perror("QermX: exec");
         _exit(127);
     }
 
@@ -104,24 +144,61 @@ void TerminalWidget::startShell()
     );
 }
 
+// ==================================================
+// PTY OUTPUT
+// ==================================================
+
 void TerminalWidget::readPty()
 {
+    if (masterFd < 0 || !terminal)
+        return;
+
     char buffer[4096];
 
     while (true) {
-        ssize_t bytesRead = read(
+        ssize_t bytesRead = ::read(
             masterFd,
             buffer,
             sizeof(buffer)
         );
 
         if (bytesRead > 0) {
-            text += QString::fromUtf8(buffer, bytesRead);
+            vterm_input_write(
+                terminal,
+                buffer,
+                static_cast<size_t>(bytesRead)
+            );
+
+            // Send any terminal-generated responses back
+            // to the shell.
+            char output[4096];
+
+            while (true) {
+                size_t outputSize = vterm_output_read(
+                    terminal,
+                    output,
+                    sizeof(output)
+                );
+
+                if (outputSize == 0)
+                    break;
+
+                sendInput(QByteArray(
+                    output,
+                    static_cast<qsizetype>(outputSize)
+                ));
+            }
+
+            vterm_screen_flush_damage(screen);
+
             update();
         }
         else if (bytesRead < 0 &&
                  (errno == EAGAIN || errno == EWOULDBLOCK)) {
             break;
+        }
+        else if (bytesRead < 0 && errno == EINTR) {
+            continue;
         }
         else {
             ptyNotifier->setEnabled(false);
@@ -129,6 +206,10 @@ void TerminalWidget::readPty()
         }
     }
 }
+
+// ==================================================
+// PTY INPUT
+// ==================================================
 
 void TerminalWidget::sendInput(const QByteArray &data)
 {
@@ -139,7 +220,11 @@ void TerminalWidget::sendInput(const QByteArray &data)
     qsizetype remaining = data.size();
 
     while (remaining > 0) {
-        ssize_t written = write(masterFd, buffer, remaining);
+        ssize_t written = ::write(
+            masterFd,
+            buffer,
+            static_cast<size_t>(remaining)
+        );
 
         if (written > 0) {
             buffer += written;
@@ -154,118 +239,341 @@ void TerminalWidget::sendInput(const QByteArray &data)
     }
 }
 
+// ==================================================
+// COLOUR CONVERSION
+// ==================================================
+
+QColor TerminalWidget::cellColor(VTermColor color) const
+{
+    vterm_screen_convert_color_to_rgb(screen, &color);
+
+    return QColor(
+        color.rgb.red,
+        color.rgb.green,
+        color.rgb.blue
+    );
+}
+
+// ==================================================
+// UNICODE CONVERSION
+// ==================================================
+
+QString TerminalWidget::cellText(
+    const VTermScreenCell &cell
+) const
+{
+    int length = 0;
+
+    while (length < VTERM_MAX_CHARS_PER_CELL &&
+        cell.chars[length] != 0) {
+        ++length;
+    }
+
+    return QString::fromUcs4(
+    reinterpret_cast<const char32_t *>(cell.chars),
+    length
+);
+}
+
+// ==================================================
+// TERMINAL RENDERING
+// ==================================================
+
 void TerminalWidget::paintEvent(QPaintEvent *event)
 {
     Q_UNUSED(event);
 
     QPainter painter(this);
-
     painter.fillRect(rect(), QColor("#1e1e1e"));
 
-    painter.setFont(font());
-    painter.setPen(QColor("#d4d4d4"));
+    if (!screen || !state)
+        return;
 
-    QFontMetrics metrics(font());
+    const QFont terminalFont = font();
+    const QFontMetrics metrics(terminalFont);
 
-    const int lineHeight = metrics.height();
-    const int x = 12;
-    const int firstBaseline = 12 + metrics.ascent();
+    const int cellWidth = std::max(
+        1,
+        metrics.horizontalAdvance(QLatin1Char('M'))
+    );
 
-    QStringList lines = text.split('\n');
+    const int cellHeight = std::max(1, metrics.height());
 
-    for (int i = 0; i < lines.size(); ++i) {
-        painter.drawText(
-            x,
-            firstBaseline + i * lineHeight,
-            lines[i]
-        );
+    const int offsetX = 8;
+    const int offsetY = 8;
+
+    VTermPos cursor {};
+    vterm_state_get_cursorpos(state, &cursor);
+
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < columns; ++col) {
+            VTermScreenCell cell {};
+
+            VTermPos position { row, col };
+
+            if (!vterm_screen_get_cell(screen, position, &cell))
+                continue;
+
+            if (cell.width == 0)
+                continue;
+
+            const int characterWidth =
+                std::max(1, static_cast<int>(cell.width));
+
+            const QRect cellRect(
+                offsetX + col * cellWidth,
+                offsetY + row * cellHeight,
+                cellWidth * characterWidth,
+                cellHeight
+            );
+
+            QColor foreground = cellColor(cell.fg);
+            QColor background = cellColor(cell.bg);
+
+            if (cell.attrs.reverse)
+                std::swap(foreground, background);
+
+            const bool isCursor =
+                cursor.row == row && cursor.col == col;
+
+            if (isCursor)
+                std::swap(foreground, background);
+
+            painter.fillRect(cellRect, background);
+
+            QFont drawFont = terminalFont;
+            drawFont.setBold(cell.attrs.bold != 0);
+            drawFont.setItalic(cell.attrs.italic != 0);
+            drawFont.setUnderline(cell.attrs.underline != 0);
+            drawFont.setStrikeOut(cell.attrs.strike != 0);
+
+            painter.setFont(drawFont);
+            painter.setPen(foreground);
+
+            const QString character = cellText(cell);
+
+            if (!character.isEmpty()) {
+                painter.drawText(
+                    cellRect,
+                    Qt::AlignLeft | Qt::AlignVCenter,
+                    character
+                );
+            }
+        }
     }
 
-    if (cursorVisible) {
-        const QString &lastLine = lines.last();
+    if (cursor.row >= 0 && cursor.row < rows &&
+        cursor.col >= 0 && cursor.col < columns) {
 
-        const int cursorX =
-            x + metrics.horizontalAdvance(lastLine);
-
-        const int cursorY =
-            firstBaseline + (lines.size() - 1) * lineHeight;
-
-        painter.fillRect(
-            cursorX,
-            cursorY - metrics.ascent(),
-            2,
-            metrics.height(),
-            QColor("#d4d4d4")
+        const QRect cursorRect(
+            offsetX + cursor.col * cellWidth,
+            offsetY + cursor.row * cellHeight,
+            cellWidth,
+            cellHeight
         );
+
+        painter.setPen(QPen(QColor("#d4d4d4"), 1));
+        painter.drawRect(cursorRect.adjusted(0, 0, -1, -1));
     }
 }
 
+// ==================================================
+// KEYBOARD INPUT
+// ==================================================
+
 void TerminalWidget::keyPressEvent(QKeyEvent *event)
 {
-    QByteArray input;
+    if (!terminal || !state)
+        return;
+
+    VTermModifier modifiers = VTERM_MOD_NONE;
+
+    if (event->modifiers() & Qt::ShiftModifier) {
+        modifiers = static_cast<VTermModifier>(
+            modifiers | VTERM_MOD_SHIFT
+        );
+    }
+
+    if (event->modifiers() & Qt::ControlModifier) {
+        modifiers = static_cast<VTermModifier>(
+            modifiers | VTERM_MOD_CTRL
+        );
+    }
+
+    if (event->modifiers() & Qt::AltModifier) {
+        modifiers = static_cast<VTermModifier>(
+            modifiers | VTERM_MOD_ALT
+        );
+    }
+
+    VTermKey key;
+    bool specialKey = true;
 
     switch (event->key()) {
     case Qt::Key_Return:
     case Qt::Key_Enter:
-        input = "\r";
+        key = VTERM_KEY_ENTER;
         break;
 
     case Qt::Key_Backspace:
-        input = "\x7f";
+        key = VTERM_KEY_BACKSPACE;
         break;
 
     case Qt::Key_Tab:
-        input = "\t";
+        key = VTERM_KEY_TAB;
+        break;
+
+    case Qt::Key_Escape:
+        key = VTERM_KEY_ESCAPE;
         break;
 
     case Qt::Key_Up:
-        input = "\x1b[A";
+        key = VTERM_KEY_UP;
         break;
 
     case Qt::Key_Down:
-        input = "\x1b[B";
-        break;
-
-    case Qt::Key_Right:
-        input = "\x1b[C";
+        key = VTERM_KEY_DOWN;
         break;
 
     case Qt::Key_Left:
-        input = "\x1b[D";
+        key = VTERM_KEY_LEFT;
+        break;
+
+    case Qt::Key_Right:
+        key = VTERM_KEY_RIGHT;
         break;
 
     case Qt::Key_Home:
-        input = "\x1b[H";
+        key = VTERM_KEY_HOME;
         break;
 
     case Qt::Key_End:
-        input = "\x1b[F";
+        key = VTERM_KEY_END;
         break;
 
     case Qt::Key_Delete:
-        input = "\x1b[3~";
+        key = VTERM_KEY_DEL;
+        break;
+
+    case Qt::Key_Insert:
+        key = VTERM_KEY_INS;
+        break;
+
+    case Qt::Key_PageUp:
+        key = VTERM_KEY_PAGEUP;
+        break;
+
+    case Qt::Key_PageDown:
+        key = VTERM_KEY_PAGEDOWN;
         break;
 
     default:
-        if (event->modifiers() & Qt::ControlModifier) {
-            int key = event->key();
-
-            if (key >= Qt::Key_A && key <= Qt::Key_Z) {
-                input.append(static_cast<char>(
-                    key - Qt::Key_A + 1
-                ));
-            }
-        }
-        else {
-            input = event->text().toUtf8();
-        }
-
+        specialKey = false;
         break;
     }
 
-    if (!input.isEmpty())
-        sendInput(input);
+    if (specialKey) {
+        vterm_keyboard_key(
+            terminal,
+            key,
+            modifiers
+        );
+    }
+    else {
+        if (event->text().isEmpty())
+            return;
 
-    cursorVisible = true;
+        const auto codepoints = event->text().toUcs4();
+
+        for (uint codepoint : codepoints) {
+            vterm_keyboard_unichar(
+                terminal,
+                codepoint,
+                modifiers
+            );
+        }
+    }
+
+    // libvterm generates keyboard sequences in its
+    // output buffer. Forward them to the PTY.
+    char output[4096];
+
+    while (true) {
+        size_t outputSize = vterm_output_read(
+            terminal,
+            output,
+            sizeof(output)
+        );
+
+        if (outputSize == 0)
+            break;
+
+        sendInput(QByteArray(
+            output,
+            static_cast<qsizetype>(outputSize)
+        ));
+    }
+
+    event->accept();
+}
+
+// ==================================================
+// TERMINAL RESIZING
+// ==================================================
+
+void TerminalWidget::resizeTerminal()
+{
+    if (!terminal)
+        return;
+
+    QFontMetrics metrics(font());
+
+    const int cellWidth = std::max(
+        1,
+        metrics.horizontalAdvance(QLatin1Char('M'))
+    );
+
+    const int cellHeight = std::max(
+        1,
+        metrics.height()
+    );
+
+    const int newColumns = std::max(
+        1,
+        (width() - 16) / cellWidth
+    );
+
+    const int newRows = std::max(
+        1,
+        (height() - 16) / cellHeight
+    );
+
+    if (newColumns == columns && newRows == rows)
+        return;
+
+    columns = newColumns;
+    rows = newRows;
+
+    vterm_set_size(terminal, rows, columns);
+
+    if (masterFd >= 0) {
+        struct winsize windowSize {};
+
+        windowSize.ws_row =
+            static_cast<unsigned short>(rows);
+
+        windowSize.ws_col =
+            static_cast<unsigned short>(columns);
+
+        ioctl(masterFd, TIOCSWINSZ, &windowSize);
+    }
+
     update();
+}
+
+void TerminalWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+
+    resizeTerminal();
 }
