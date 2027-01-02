@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <QWidget>
@@ -7,6 +6,8 @@
 #include <QColor>
 #include <QString>
 #include <QVector>
+#include <QPoint>
+#include <QPointF>
 
 #include <vterm.h>
 
@@ -16,6 +17,7 @@ class QKeyEvent;
 class QResizeEvent;
 class QWheelEvent;
 class QPaintEvent;
+class QMouseEvent;
 
 class TerminalWidget : public QWidget
 {
@@ -31,6 +33,12 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 
+    // Text selection
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+
 private:
     // Shell and PTY
     void startShell();
@@ -44,6 +52,24 @@ private:
     // Rendering helpers
     QString cellText(const VTermScreenCell &cell) const;
     QColor cellColor(VTermColor color) const;
+
+    // Text selection and clipboard
+    QPoint mouseToCell(const QPointF &position) const;
+
+    bool getCellAtVirtualPosition(
+        int row,
+        int column,
+        VTermScreenCell &cell
+    ) const;
+
+    bool isCellSelected(int row, int column) const;
+
+    QString selectedText() const;
+
+    void selectWord(const QPoint &position);
+    void copySelection();
+    void pasteClipboard();
+    void clearSelection();
 
     // Scrollback callbacks
     static int scrollbackPushLine(
@@ -81,6 +107,13 @@ private:
 
     int scrollOffset = 0;
     int maxScrollbackLines = 10000;
+
+    // Text selection
+    QPoint selectionAnchor;
+    QPoint selectionEnd;
+
+    bool selecting = false;
+    bool hasSelection = false;
 
     // Terminal dimensions
     int rows = 24;

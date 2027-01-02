@@ -1,4 +1,3 @@
-
 #include "TerminalWidget.hpp"
 
 #include <QKeyEvent>
@@ -370,6 +369,31 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event)
     if (!terminal || !state) {
         event->ignore();
         return;
+    }
+
+    // Clipboard shortcuts.
+    if (event->modifiers().testFlag(Qt::ControlModifier) &&
+        event->modifiers().testFlag(Qt::ShiftModifier)) {
+
+        if (event->key() == Qt::Key_C) {
+            copySelection();
+            event->accept();
+            return;
+        }
+
+        if (event->key() == Qt::Key_V) {
+            pasteClipboard();
+            event->accept();
+            return;
+        }
+    }
+
+    // Modifier-only key presses must not clear the selection.
+    if (event->key() != Qt::Key_Control &&
+        event->key() != Qt::Key_Shift &&
+        event->key() != Qt::Key_Alt &&
+        event->key() != Qt::Key_Meta) {
+        clearSelection();
     }
 
     VTermModifier modifiers = VTERM_MOD_NONE;

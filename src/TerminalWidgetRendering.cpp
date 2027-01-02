@@ -1,3 +1,4 @@
+
 #include "TerminalWidget.hpp"
 
 #include <QPainter>
@@ -5,9 +6,15 @@
 #include <QFontMetrics>
 #include <QColor>
 #include <QPen>
+#include <QMouseEvent>
+#include <QApplication>
+#include <QClipboard>
+#include <QMenu>
+#include <QAction>
 
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 // ==================================================
 // NORD COLOURS
@@ -18,6 +25,9 @@ namespace Nord
     const QColor Background("#2E3440");
     const QColor Foreground("#D8DEE9");
     const QColor Cursor("#88C0D0");
+
+    const QColor Selection("#4C566A");
+    const QColor SelectionForeground("#ECEFF4");
 }
 
 // ==================================================
@@ -51,6 +61,17 @@ int TerminalWidget::scrollbackPushLine(
 
         if (widget->scrollOffset > 0)
             --widget->scrollOffset;
+
+        // Adjust selection coordinates after history trimming.
+        if (widget->hasSelection) {
+            widget->selectionAnchor.ry()--;
+            widget->selectionEnd.ry()--;
+
+            if (widget->selectionAnchor.y() < 0 ||
+                widget->selectionEnd.y() < 0) {
+                widget->clearSelection();
+            }
+        }
     }
 
     widget->scrollOffset = std::min(
@@ -104,14 +125,12 @@ int TerminalWidget::scrollbackPopLine(
 
 QColor TerminalWidget::cellColor(VTermColor color) const
 {
-    // Use Nord colours for the terminal's default colours.
     if (VTERM_COLOR_IS_DEFAULT_FG(&color))
         return Nord::Foreground;
 
     if (VTERM_COLOR_IS_DEFAULT_BG(&color))
         return Nord::Background;
 
-    // Preserve explicitly requested ANSI colours.
     vterm_screen_convert_color_to_rgb(screen, &color);
 
     return QColor(
@@ -171,7 +190,6 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
         metrics.height()
     );
 
-    // Breathing room around the terminal contents.
     constexpr int PADDING_X = 16;
     constexpr int PADDING_Y = 16;
 
@@ -179,10 +197,11 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
 
     vterm_state_get_cursorpos(state, &cursor);
 
-    const int historySize = static_cast<int>(scrollback.size());
+    const int historySize =
+        static_cast<int>(scrollback.size());
 
-    // Offset 0 displays the live screen.
-    const int firstVirtualRow = historySize - scrollOffset;
+    const int firstVirtualRow =
+        historySize - scrollOffset;
 
     for (int row = 0; row < rows; ++row) {
         const int virtualRow = firstVirtualRow + row;
@@ -246,6 +265,12 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
             if (cell.attrs.reverse)
                 std::swap(foreground, background);
 
+            // Apply selection highlighting.
+            if (isCellSelected(virtualRow, col)) {
+                background = Nord::Selection;
+                foreground = Nord::SelectionForeground;
+            }
+
             const bool isCursor =
                 scrollOffset == 0 &&
                 screenRow >= 0 &&
@@ -279,7 +304,7 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
         }
     }
 
-    // Draw the cursor only on the live screen.
+    // Draw cursor only on the live screen.
     if (scrollOffset == 0 &&
         cursor.row >= 0 && cursor.row < rows &&
         cursor.col >= 0 && cursor.col < columns) {
@@ -294,6 +319,405 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
         painter.setPen(QPen(Nord::Cursor, 1.5));
         painter.drawRect(cursorRect.adjusted(0, 0, -1, -1));
     }
+}
+
+// ==================================================
+// MOUSE POSITION CONVERSION
+// ==================================================
+
+QPoint TerminalWidget::mouseToCell(
+    const QPointF &position
+) const
+{
+    QFontMetrics metrics(font());
+
+    const int cellWidth = std::max(
+        1,
+        metrics.horizontalAdvance(QLatin1Char('M'))
+    );
+
+    const int cellHeight = std::max(
+        1,
+        metrics.height()
+    );
+
+    constexpr int PADDING_X = 16;
+    constexpr int PADDING_Y = 16;
+
+    const int col = std::clamp(
+        static_cast<int>(position.x() - PADDING_X) / cellWidth,
+        0,
+        columns - 1
+    );
+
+    const int visibleRow = std::clamp(
+        static_cast<int>(position.y() - PADDING_Y) / cellHeight,
+        0,
+        rows - 1
+    );
+
+    const int virtualRow =
+        static_cast<int>(scrollback.size())
+        - scrollOffset
+        + visibleRow;
+
+    return QPoint(col, virtualRow);
+}
+
+// ==================================================
+// GET CELL FROM HISTORY OR LIVE SCREEN
+// ==================================================
+
+bool TerminalWidget::getCellAtVirtualPosition(
+    int row,
+    int column,
+    VTermScreenCell &cell
+) const
+{
+    if (column < 0 || column >= columns || row < 0)
+        return false;
+
+    const int historySize =
+        static_cast<int>(scrollback.size());
+
+    if (row < historySize) {
+        const auto &line = scrollback[row];
+
+        if (column >= line.size())
+            return false;
+
+        cell = line[column];
+        return true;
+    }
+
+    const int screenRow = row - historySize;
+
+    if (!screen || screenRow < 0 || screenRow >= rows)
+        return false;
+
+    const VTermPos position {
+        screenRow,
+        column
+    };
+
+    return vterm_screen_get_cell(
+        screen,
+        position,
+        &cell
+    );
+}
+
+// ==================================================
+// SELECTION TEST
+// ==================================================
+
+bool TerminalWidget::isCellSelected(
+    int row,
+    int column
+) const
+{
+    if (!hasSelection)
+        return false;
+
+    QPoint start = selectionAnchor;
+    QPoint end = selectionEnd;
+
+    if (start.y() > end.y() ||
+        (start.y() == end.y() && start.x() > end.x())) {
+        std::swap(start, end);
+    }
+
+    if (row < start.y() || row > end.y())
+        return false;
+
+    if (row == start.y() && column < start.x())
+        return false;
+
+    if (row == end.y() && column > end.x())
+        return false;
+
+    return true;
+}
+
+// ==================================================
+// EXTRACT SELECTED TEXT
+// ==================================================
+
+QString TerminalWidget::selectedText() const
+{
+    if (!hasSelection)
+        return {};
+
+    QPoint start = selectionAnchor;
+    QPoint end = selectionEnd;
+
+    if (start.y() > end.y() ||
+        (start.y() == end.y() && start.x() > end.x())) {
+        std::swap(start, end);
+    }
+
+    QString result;
+
+    for (int row = start.y(); row <= end.y(); ++row) {
+        const int firstColumn =
+            row == start.y() ? start.x() : 0;
+
+        const int lastColumn =
+            row == end.y() ? end.x() : columns - 1;
+
+        QString line;
+
+        for (int col = firstColumn; col <= lastColumn; ++col) {
+            VTermScreenCell cell {};
+
+            if (!getCellAtVirtualPosition(row, col, cell))
+                continue;
+
+            if (cell.width == 0)
+                continue;
+
+            const QString character = cellText(cell);
+
+            if (character.isEmpty())
+                line.append(QLatin1Char(' '));
+            else
+                line.append(character);
+        }
+
+        while (line.endsWith(QLatin1Char(' ')))
+            line.chop(1);
+
+        result.append(line);
+
+        if (row < end.y())
+            result.append(QLatin1Char('\n'));
+    }
+
+    return result;
+}
+
+// ==================================================
+// SELECT WORD
+// ==================================================
+
+void TerminalWidget::selectWord(const QPoint &position)
+{
+    const int row = position.y();
+    const int clickedColumn = position.x();
+
+    auto isWordCharacter = [](const QString &text) {
+        if (text.isEmpty())
+            return false;
+
+        const QChar character = text.front();
+
+        return character.isLetterOrNumber() ||
+               character == QLatin1Char('_');
+    };
+
+    VTermScreenCell clickedCell {};
+
+    if (!getCellAtVirtualPosition(
+            row,
+            clickedColumn,
+            clickedCell
+        )) {
+        return;
+    }
+
+    const QString clickedText = cellText(clickedCell);
+
+    if (!isWordCharacter(clickedText)) {
+        selectionAnchor = position;
+        selectionEnd = position;
+        hasSelection = true;
+        update();
+        return;
+    }
+
+    int first = clickedColumn;
+    int last = clickedColumn;
+
+    while (first > 0) {
+        VTermScreenCell cell {};
+
+        if (!getCellAtVirtualPosition(row, first - 1, cell))
+            break;
+
+        if (!isWordCharacter(cellText(cell)))
+            break;
+
+        --first;
+    }
+
+    while (last + 1 < columns) {
+        VTermScreenCell cell {};
+
+        if (!getCellAtVirtualPosition(row, last + 1, cell))
+            break;
+
+        if (!isWordCharacter(cellText(cell)))
+            break;
+
+        ++last;
+    }
+
+    selectionAnchor = QPoint(first, row);
+    selectionEnd = QPoint(last, row);
+
+    hasSelection = true;
+    update();
+}
+
+// ==================================================
+// COPY SELECTION
+// ==================================================
+
+void TerminalWidget::copySelection()
+{
+    if (!hasSelection)
+        return;
+
+    const QString text = selectedText();
+
+    if (!text.isEmpty())
+        QApplication::clipboard()->setText(text);
+}
+
+// ==================================================
+// PASTE CLIPBOARD
+// ==================================================
+
+void TerminalWidget::pasteClipboard()
+{
+    const QString text =
+        QApplication::clipboard()->text();
+
+    if (text.isEmpty())
+        return;
+
+    clearSelection();
+
+    sendInput(text.toUtf8());
+}
+
+// ==================================================
+// CLEAR SELECTION
+// ==================================================
+
+void TerminalWidget::clearSelection()
+{
+    hasSelection = false;
+    selecting = false;
+
+    update();
+}
+
+// ==================================================
+// MOUSE PRESS
+// ==================================================
+
+void TerminalWidget::mousePressEvent(QMouseEvent *event)
+{
+    const QPoint position = mouseToCell(event->position());
+
+    if (event->button() == Qt::RightButton) {
+        QMenu menu(this);
+
+        QAction *copyAction = menu.addAction("Copy");
+        QAction *pasteAction = menu.addAction("Paste");
+
+        copyAction->setEnabled(hasSelection);
+
+        QAction *chosen = menu.exec(
+            event->globalPosition().toPoint()
+        );
+
+        if (chosen == copyAction)
+            copySelection();
+        else if (chosen == pasteAction)
+            pasteClipboard();
+
+        event->accept();
+        return;
+    }
+
+    if (event->button() == Qt::LeftButton) {
+        setFocus();
+
+        selectionAnchor = position;
+        selectionEnd = position;
+
+        hasSelection = false;
+        selecting = true;
+
+        update();
+
+        event->accept();
+        return;
+    }
+
+    QWidget::mousePressEvent(event);
+}
+
+// ==================================================
+// MOUSE MOVE
+// ==================================================
+
+void TerminalWidget::mouseMoveEvent(QMouseEvent *event)
+{
+    if (!selecting ||
+        !(event->buttons() & Qt::LeftButton)) {
+        QWidget::mouseMoveEvent(event);
+        return;
+    }
+
+    selectionEnd = mouseToCell(event->position());
+
+    hasSelection = selectionAnchor != selectionEnd;
+
+    update();
+
+    event->accept();
+}
+
+// ==================================================
+// MOUSE RELEASE
+// ==================================================
+
+void TerminalWidget::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && selecting) {
+        selectionEnd = mouseToCell(event->position());
+
+        hasSelection = selectionAnchor != selectionEnd;
+        selecting = false;
+
+        update();
+
+        event->accept();
+        return;
+    }
+
+    QWidget::mouseReleaseEvent(event);
+}
+
+// ==================================================
+// DOUBLE CLICK
+// ==================================================
+
+void TerminalWidget::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        selecting = false;
+
+        selectWord(mouseToCell(event->position()));
+
+        event->accept();
+        return;
+    }
+
+    QWidget::mouseDoubleClickEvent(event);
 }
 
 // ==================================================
